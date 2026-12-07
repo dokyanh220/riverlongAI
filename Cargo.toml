@@ -4,4 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-burn = "0.22.1"
+burn = { version = "0.22", features = ["autodiff", "flex"] }
+
+[features]
+default = []
+cuda = ["burn/cuda"]

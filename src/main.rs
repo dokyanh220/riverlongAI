@@ -16,7 +16,7 @@ fn main() {
     for _ in 0..10 {
         let loss = x.clone().matmul(w.clone()).powf_scalar(2.0).mean();
         let _grads = loss.backward();
-        let _ = loss.into_scalar(); // ép đồng bộ GPU -> CPU
+        let _ = loss.into_scalar::<f32>(); // ép đồng bộ GPU -> CPU
     }
 
     let steps = 40;
@@ -27,9 +27,9 @@ fn main() {
     for _ in 0..steps {
         let loss = x.clone().matmul(w.clone()).powf_scalar(2.0).mean();
         let grads = loss.backward();
-        last_loss = loss.into_scalar().elem::<f32>();
+        last_loss = loss.into_scalar::<f32>();
         let gw = w.grad(&grads).expect("w phải có gradient");
-        grad_sample = gw.slice([0..1, 0..1]).into_scalar().elem::<f32>();
+        grad_sample = gw.slice([0..1, 0..1]).into_scalar::<f32>();
     }
 
     let elapsed = t0.elapsed().as_secs_f64();
