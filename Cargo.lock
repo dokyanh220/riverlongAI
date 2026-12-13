@@ -5916,6 +5916,7 @@ name = "riverlong"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "memmap2",
  "rayon",
  "regex",
  "serde",

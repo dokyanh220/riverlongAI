@@ -138,6 +138,13 @@ fn cmd_info(args: &[String]) -> DynResult<()> {
     Ok(())
 }
 
+fn default_device() -> Device {
+    #[cfg(feature = "cuda")]
+    return Device::cuda(0).autodiff();
+    #[cfg(not(feature = "cuda"))]
+    return Device::flex().autodiff();
+}
+
 fn cmd_train(args: &[String]) -> DynResult<()> {
     if args.is_empty() {
         return Err("Usage: train <config.toml> [--resume <ckpt_dir>]".into());
@@ -155,12 +162,23 @@ fn cmd_train(args: &[String]) -> DynResult<()> {
     }
 
     let cfg = config::RunConfig::load_toml(&cfg_path)?;
-    #[cfg(feature = "cuda")]
-    let device = Device::cuda(0).autodiff();
-    #[cfg(not(feature = "cuda"))]
-    let device = Device::flex().autodiff();
-
+    let device = default_device();
     train::run_train(&cfg, resume_dir.as_deref(), &device)
+}
+
+fn cmd_eval(args: &[String]) -> DynResult<()> {
+    if args.len() < 3 {
+        return Err("Usage: eval <config.toml> <ckpt_dir> <tokenizer.json>".into());
+    }
+    let device = default_device();
+    let report = eval::run_eval_suite(
+        &PathBuf::from(&args[0]),
+        &PathBuf::from(&args[1]),
+        &PathBuf::from(&args[2]),
+        &device,
+    )?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
 }
 
 fn main() -> DynResult<()> {
@@ -175,8 +193,9 @@ fn main() -> DynResult<()> {
         Some("audit-tok") => cmd_audit_tok(&args[1..]),
         Some("prep") => cmd_prep(&args[1..]),
         Some("train") => cmd_train(&args[1..]),
+        Some("eval") => cmd_eval(&args[1..]),
         Some(other) => Err(format!(
-            "Unknown subcommand '{other}'. Available: bench | info | train-tok | audit-tok | prep | train"
+            "Unknown subcommand '{other}'. Available: bench | info | train-tok | audit-tok | prep | train | eval"
         )
         .into()),
     }

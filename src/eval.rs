@@ -1,15 +1,52 @@
+use crate::checkpoint;
+use crate::config::RunConfig;
+use crate::data;
 use crate::model::RiverLongModel;
+use crate::optim;
+use crate::tokenizer::{self, DynResult, EOS_ID};
 use crate::train::TokenDataset;
 use burn::module::Module;
 use burn::prelude::*;
-use burn::tensor::{Int, TensorData};
+use burn::tensor::{Device, Int, TensorData};
 use serde::Serialize;
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EvalReport {
     pub val_loss: f32,
     pub perplexity: f32,
     pub eval_tokens: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProbeSample {
+    pub prompt: String,
+    pub output: String,
+    pub utf8_replacement_rate: f64,
+    pub repeated_trigram_fraction: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SuiteReport {
+    pub val_loss: f32,
+    pub perplexity: f32,
+    pub bpb: f32,
+    pub bytes_per_token: f64,
+    pub probes: Vec<ProbeSample>,
+}
+
+pub fn bpb_from_loss(loss: f32, bytes_per_token: f64) -> f32 {
+    if bytes_per_token <= 0.0 {
+        return 0.0;
+    }
+    ((loss as f64) / (std::f64::consts::LN_2 * bytes_per_token)) as f32
+}
+
+pub fn measure_text_quality(text: &str) -> (f64, f64) {
+    let chars = text.chars().count();
+    let repl = text.chars().filter(|&c| c == '\u{FFFD}').count();
+    let utf8_rate = if chars == 0 { 0.0 } else { repl as f64 / chars as f64 };
+    (utf8_rate, data::repeated_trigram_fraction(text, 500))
 }
 
 pub fn evaluate_val(
@@ -39,7 +76,6 @@ pub fn evaluate_val(
     }
 }
 
-#[allow(dead_code)]
 pub fn generate_greedy(
     model: &RiverLongModel,
     prompt_ids: &[u32],
@@ -69,4 +105,79 @@ pub fn generate_greedy(
         }
     }
     ids
+}
+
+const DEFAULT_PROBES: [&str; 5] = [
+    "Nước sôi ở 100 độ C vì",
+    "Trong tiếng Việt, dấu thanh điệu có vai trò",
+    "Để học lập trình Rust hiệu quả, người mới bắt đầu nên",
+    "Câu hỏi: Vì sao bầu trời có màu xanh? Trả lời:",
+    "Chào bạn, hôm nay công việc của bạn",
+];
+
+pub fn run_eval_suite(
+    cfg_path: &Path,
+    ckpt_dir: &Path,
+    tok_path: &Path,
+    device: &Device,
+) -> DynResult<SuiteReport> {
+    let run_cfg = RunConfig::load_toml(cfg_path)?;
+    run_cfg.model.validate()?;
+
+    let tok = tokenizer::load_tokenizer(tok_path)?;
+    let audit = tokenizer::audit_tokenizer(&tok, &[])?;
+
+    let val_path = Path::new(&run_cfg.train.data_dir).join("val.bin");
+    let val_ds = TokenDataset::open(&val_path, run_cfg.model.max_seq_len)?;
+
+    let (model, _, _) = checkpoint::load_checkpoint(
+        ckpt_dir,
+        RiverLongModel::new(&run_cfg.model, device),
+        optim::build_adamw(run_cfg.train.weight_decay),
+    )?;
+
+    let val_rep = evaluate_val(&model, &val_ds, run_cfg.train.micro_batch, 16);
+    let bpb = bpb_from_loss(val_rep.val_loss, audit.prose_bytes_per_token);
+
+    let mut probes = Vec::with_capacity(DEFAULT_PROBES.len());
+    for prompt in DEFAULT_PROBES {
+        let enc = tok
+            .encode(prompt, false)
+            .map_err(|e| format!("encode probe failed: {e}"))?;
+        let gen_ids = generate_greedy(&model, enc.get_ids(), 48, EOS_ID);
+        let output = tok
+            .decode(&gen_ids, true)
+            .map_err(|e| format!("decode probe failed: {e}"))?;
+        let (utf8_replacement_rate, repeated_trigram_fraction) = measure_text_quality(&output);
+        probes.push(ProbeSample {
+            prompt: prompt.to_string(),
+            output,
+            utf8_replacement_rate,
+            repeated_trigram_fraction,
+        });
+    }
+
+    Ok(SuiteReport {
+        val_loss: val_rep.val_loss,
+        perplexity: val_rep.perplexity,
+        bpb,
+        bytes_per_token: audit.prose_bytes_per_token,
+        probes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_bpb_and_text_quality() {
+        let bpb = bpb_from_loss(std::f32::consts::LN_2, 4.0);
+        assert!((bpb - 0.25).abs() < 1e-5);
+
+        let bad = "Lỗi \u{FFFD} lặp lại câu này lặp lại câu này lặp lại câu này lặp lại câu này";
+        let (utf8_rate, rep_frac) = measure_text_quality(bad);
+        assert!(utf8_rate > 0.0);
+        assert!(rep_frac > 0.15);
+    }
 }

@@ -60,6 +60,13 @@ static WIKI_MT_SCAR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\(\s*\)\s+là một|''[a-z]+''\s+in the\s+").expect("valid WIKI_MT_SCAR_RE")
 });
 
+static AI_SLOP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:trong bối cảnh hiện đại|bức tranh toàn cảnh|qua đó chúng ta có thể thấy|đóng vai trò (?:quan trọng|then chốt) trong việc|một cách (?:đáng kể|sâu sắc|toàn diện))",
+    )
+    .expect("valid AI_SLOP_RE")
+});
+
 fn is_vi_diacritic(c: char) -> bool {
     matches!(
         c,
@@ -197,6 +204,9 @@ pub fn clean_document(raw: &str, min_chars: usize) -> CleanResult {
     }
     if GAMBLING_SPAM_RE.is_match(&sample) {
         return reject("gambling_spam");
+    }
+    if AI_SLOP_RE.is_match(&sample) {
+        return reject("ai_slop");
     }
     if repeated_trigram_fraction(&cleaned, 500) > 0.15 {
         return reject("high_repetition");
@@ -583,6 +593,9 @@ mod tests {
 
         let rep = "Hôm nay trời rất đẹp và nắng vàng rực rỡ. ".repeat(10);
         assert_eq!(clean_document(&rep, 100).reason, "high_repetition");
+
+        let slop = "Bức tranh toàn cảnh cho thấy yếu tố này đóng vai trò then chốt trong việc phát triển kỹ năng. ".repeat(3);
+        assert_eq!(clean_document(&slop, 100).reason, "ai_slop");
     }
 
     #[test]

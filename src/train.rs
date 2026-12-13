@@ -8,8 +8,9 @@ use crate::tokenizer::DynResult;
 use burn::optim::{GradientsAccumulator, GradientsParams};
 use burn::prelude::*;
 use burn::tensor::{Device, Int, TensorData};
+use memmap2::Mmap;
 use serde::Serialize;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
@@ -24,23 +25,31 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
 }
 
 pub struct TokenDataset {
-    pub tokens: Vec<u16>,
+    mmap: Mmap,
     pub seq_len: usize,
     pub num_blocks: usize,
     pub stride: usize,
 }
 
 impl TokenDataset {
-    pub fn from_tokens(tokens: Vec<u16>, seq_len: usize) -> DynResult<Self> {
-        if seq_len == 0 || tokens.len() <= seq_len {
+    pub fn open(path: &Path, seq_len: usize) -> DynResult<Self> {
+        let hdr = data::read_shard_header(path)?;
+        let file = File::open(path)?;
+        let mmap = unsafe { Mmap::map(&file)? };
+        let n_tokens = hdr.total_tokens as usize;
+        let expected_bytes = SHARD_HEADER_BYTES + n_tokens * 2;
+        if mmap.len() < expected_bytes {
             return Err(format!(
-                "dataset too short ({} tokens) for seq_len {}",
-                tokens.len(),
-                seq_len
+                "truncated shard {}: expected >= {expected_bytes} bytes, got {}",
+                path.display(),
+                mmap.len()
             )
             .into());
         }
-        let num_blocks = (tokens.len() - 1) / seq_len;
+        if seq_len == 0 || n_tokens <= seq_len {
+            return Err(format!("dataset too short ({n_tokens} tokens) for seq_len {seq_len}").into());
+        }
+        let num_blocks = (n_tokens - 1) / seq_len;
         let mut stride = 1usize;
         if num_blocks > 3 {
             stride = ((num_blocks * 618_033) / 1_000_000).max(1) | 1;
@@ -49,22 +58,17 @@ impl TokenDataset {
             }
         }
         Ok(Self {
-            tokens,
+            mmap,
             seq_len,
             num_blocks,
             stride,
         })
     }
 
-    pub fn open(path: &Path, seq_len: usize) -> DynResult<Self> {
-        let _hdr = data::read_shard_header(path)?;
-        let bytes = fs::read(path)?;
-        // ponytail: Vec<u16> in RAM for M3; swap to memmap2 in M4 when train.bin > 200 MB
-        let tokens: Vec<u16> = bytes[SHARD_HEADER_BYTES..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        Self::from_tokens(tokens, seq_len)
+    #[inline]
+    fn get(&self, idx: usize) -> i64 {
+        let off = SHARD_HEADER_BYTES + idx * 2;
+        u16::from_le_bytes([self.mmap[off], self.mmap[off + 1]]) as i64
     }
 
     pub fn batch(&self, micro_step: usize, micro_batch: usize, device: &Device) -> (Tensor<2, Int>, Tensor<2, Int>) {
@@ -76,10 +80,9 @@ impl TokenDataset {
         for b in 0..micro_batch {
             let block_idx = (first_block + b * self.stride) % self.num_blocks;
             let start = block_idx * s;
-            let slice = &self.tokens[start..=start + s];
             for k in 0..s {
-                x_vals.push(slice[k] as i64);
-                y_vals.push(slice[k + 1] as i64);
+                x_vals.push(self.get(start + k));
+                y_vals.push(self.get(start + k + 1));
             }
         }
 
@@ -260,8 +263,15 @@ mod tests {
             rms_norm_eps: 1e-6,
             init_std: 0.02,
         };
+        let tmp = std::env::temp_dir().join(format!("riverlong_det_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let shard_path = tmp.join("det.bin");
         let tokens: Vec<u16> = (0..512).map(|i| ((i * 7 + 3) % 64) as u16).collect();
-        let ds = TokenDataset::from_tokens(tokens, cfg.max_seq_len).unwrap();
+        let mut sw = data::ShardWriter::create(&shard_path, 64, [0u8; 32]).unwrap();
+        sw.write_tokens(&tokens).unwrap();
+        sw.finish().unwrap();
+        let ds = TokenDataset::open(&shard_path, cfg.max_seq_len).unwrap();
 
         let model_init = RiverLongModel::new(&cfg, &device);
 
@@ -280,8 +290,6 @@ mod tests {
         }
 
         // Run B: 3 steps -> save atomic -> load into fresh model & optimizer -> 3 resumed steps
-        let tmp = std::env::temp_dir().join(format!("riverlong_det_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
         let mut model_b = model_init;
         let mut opt_b = optim::build_adamw(0.05);
         for step in 0..3 {
