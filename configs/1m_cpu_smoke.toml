@@ -1,0 +1,23 @@
+[model]
+vocab_size = 2048
+n_layers = 3
+d_model = 128
+n_heads = 4
+ffn_hidden = 320
+max_seq_len = 128
+
+[train]
+data_dir = "data_out"
+out_dir = "runs/smoke_1m"
+micro_batch = 4
+grad_accum = 2
+max_steps = 30
+warmup_steps = 5
+peak_lr = 0.002
+min_lr = 0.0002
+weight_decay = 0.05
+grad_clip = 1.0
+eval_interval = 10
+save_interval = 15
+max_wall_hours = 1.0
+seed = 42

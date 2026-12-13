@@ -1,0 +1,23 @@
+[model]
+vocab_size = 16384
+n_layers = 12
+d_model = 512
+n_heads = 8
+ffn_hidden = 1536
+max_seq_len = 512
+
+[train]
+data_dir = "data_out"
+out_dir = "runs/run_50m"
+micro_batch = 8
+grad_accum = 16
+max_steps = 15044
+warmup_steps = 500
+peak_lr = 0.0004
+min_lr = 0.00004
+weight_decay = 0.1
+grad_clip = 1.0
+eval_interval = 250
+save_interval = 1000
+max_wall_hours = 10.5
+seed = 42

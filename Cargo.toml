@@ -2,9 +2,19 @@
 name = "riverlong"
 version = "0.1.0"
 edition = "2024"
+default-run = "riverlong"
 
 [dependencies]
 burn = { version = "0.22", features = ["autodiff", "flex"] }
+rayon = "1"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# ponytail: fancy-regex avoids C/onig build on Windows; add parquet/clap only when needed
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+toml = "1"
+unicode-normalization = "0.1"
 
 [features]
 default = []
