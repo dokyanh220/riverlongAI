@@ -1,8 +1,5 @@
 /target
 /.venv/
-docs/
-/data_raw/
-/data_out/
 /runs/
 *.bin
 *.parquet

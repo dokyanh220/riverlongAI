@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "vocab_size": 2048,
+  "tokenizer_sha256": "97be3f7901a6a9e3e9670ea84fd9503ba92857f16503a3c1f524b26993497177",
+  "raw_docs": 273,
+  "kept_unique_docs": 273,
+  "duplicate_docs_dropped": 0,
+  "drop_reasons": {},
+  "train_docs": 268,
+  "val_docs": 2,
+  "test_docs": 3,
+  "train_tokens": 45968,
+  "val_tokens": 358,
+  "test_tokens": 562,
+  "train_eval_overlap": 0,
+  "train_sha256": "01dcdc060322b34103338b7c1607ab935c6d60831fca0984d83b8e3e39e11056",
+  "val_sha256": "a8091a95fbb649c1dab3c915bbfc0d34ca9f62c90a42c50a175da7ab30567adb",
+  "test_sha256": "a8b6c316fcdc8948be8c1e22e872d10f71c2ae4b8d8b4a0cea4e10958095e340"
+}
