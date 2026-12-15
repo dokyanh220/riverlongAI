@@ -83,7 +83,7 @@ flowchart LR
 | **Hiệu quả trên âm tiết Việt** | Vì tiếng Việt có ranh giới âm tiết bằng khoảng trắng (`học sinh`, `tiếng Việt`), Byte-Level BPE nhanh chóng gom trọn từng âm tiết phổ biến có dấu thành **1 token duy nhất** (đạt ~4.5–5.0 bytes/token ở `32K`). | Tương đương về tỷ lệ nén, đôi khi tách tốt hơn với từ đa âm tiết gốc Hán-Việt nhưng khó kiểm soát merge cố định. |
 | **Hỗ trợ trong Rust (`tokenizers 1.0`)** | Hỗ trợ hạng nhất (`BPE` + `ByteLevel` + `NFC` + SIMD `tk_encode`). Đã kiểm chứng thực tế trên `Meiiie-LLM`. | Có hỗ trợ (`unigram` feature), ít ví dụ tuning ByteLevel cho tiếng Việt hơn. |
 
-**Kết luận:** Chọn **Byte-Level BPE** với `NFC` normalizer và `ByteLevel(add_prefix_space = false)` pre-tokenizer (giống `meiiie/tokenizer_v2.py`).
+**Kết luận:** Chọn **Byte-Level BPE** với `NFC` normalizer và chuỗi pre-tokenizer `Sequence([Digits(individual_digits = true), ByteLevel(add_prefix_space = false)])` trong `src/tokenizer.rs` — vừa giữ an toàn UTF-8 như `meiiie/tokenizer_v2.py`, vừa tách từng chữ số đơn lẻ (học theo `Llama 2/3`, `Qwen`) để mô hình `50M` tự học số học tự nhiên hơn.
 
 ### 3.2. Kích thước Từ vựng (`vocab_size`) & Ảnh hưởng của Dấu tiếng Việt
 Tiếng Việt có 134 nguyên âm có dấu (chữ hoa + thường × 6 thanh điệu × các mũ `ă, â, ê, ô, ơ, ư`) + `đ/Đ`, nhưng chỉ có khoảng **~7,000–8,000 âm tiết hợp lệ** thực dùng trong đời sống.

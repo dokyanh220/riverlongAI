@@ -20,6 +20,7 @@ pub struct EvalReport {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProbeSample {
+    pub category: String,
     pub prompt: String,
     pub output: String,
     pub utf8_replacement_rate: f64,
@@ -32,6 +33,8 @@ pub struct SuiteReport {
     pub perplexity: f32,
     pub bpb: f32,
     pub bytes_per_token: f64,
+    pub mean_repeated_trigram: f64,
+    pub max_utf8_replacement_rate: f64,
     pub probes: Vec<ProbeSample>,
 }
 
@@ -107,12 +110,22 @@ pub fn generate_greedy(
     ids
 }
 
-const DEFAULT_PROBES: [&str; 5] = [
-    "Nước sôi ở 100 độ C vì",
-    "Trong tiếng Việt, dấu thanh điệu có vai trò",
-    "Để học lập trình Rust hiệu quả, người mới bắt đầu nên",
-    "Câu hỏi: Vì sao bầu trời có màu xanh? Trả lời:",
-    "Chào bạn, hôm nay công việc của bạn",
+const DEFAULT_PROBES: [(&str, &str); 15] = [
+    ("fact", "Thủ đô của Việt Nam là"),
+    ("fact", "Nước sôi ở nhiệt độ tiêu chuẩn là"),
+    ("fact", "Một năm dương lịch thông thường có"),
+    ("fact", "Trong tiếng Việt, dấu thanh điệu có vai trò"),
+    ("fact", "Trái Đất quay quanh Mặt Trời tạo ra"),
+    ("math", "Bài toán: Tính 15 + 27. Lời giải:"),
+    ("math", "Bài toán: Tính 100 - 37. Lời giải:"),
+    ("math", "Bài toán: Tính 12 x 4. Lời giải:"),
+    ("math", "Bài toán: Tìm x biết x + 5 = 12. Lời giải:"),
+    ("math", "1 + 1 = 2; 2 + 2 = 4; 3 + 3 ="),
+    ("reasoning", "Câu hỏi: Vì sao bầu trời có màu xanh? Trả lời:"),
+    ("reasoning", "Vì trời mưa rất to suốt nhiều giờ nên đường phố"),
+    ("reasoning", "Nếu An cao hơn Bình và Bình cao hơn Chi thì người cao nhất là"),
+    ("reasoning", "Để học lập trình Rust hiệu quả, người mới bắt đầu nên"),
+    ("reasoning", "Chào bạn, hôm nay công việc của bạn"),
 ];
 
 pub fn run_eval_suite(
@@ -140,7 +153,9 @@ pub fn run_eval_suite(
     let bpb = bpb_from_loss(val_rep.val_loss, audit.prose_bytes_per_token);
 
     let mut probes = Vec::with_capacity(DEFAULT_PROBES.len());
-    for prompt in DEFAULT_PROBES {
+    let mut sum_rep = 0.0f64;
+    let mut max_utf8 = 0.0f64;
+    for (category, prompt) in DEFAULT_PROBES {
         let enc = tok
             .encode(prompt, false)
             .map_err(|e| format!("encode probe failed: {e}"))?;
@@ -149,7 +164,10 @@ pub fn run_eval_suite(
             .decode(&gen_ids, true)
             .map_err(|e| format!("decode probe failed: {e}"))?;
         let (utf8_replacement_rate, repeated_trigram_fraction) = measure_text_quality(&output);
+        sum_rep += repeated_trigram_fraction;
+        max_utf8 = max_utf8.max(utf8_replacement_rate);
         probes.push(ProbeSample {
+            category: category.to_string(),
             prompt: prompt.to_string(),
             output,
             utf8_replacement_rate,
@@ -162,6 +180,8 @@ pub fn run_eval_suite(
         perplexity: val_rep.perplexity,
         bpb,
         bytes_per_token: audit.prose_bytes_per_token,
+        mean_repeated_trigram: sum_rep / (probes.len().max(1) as f64),
+        max_utf8_replacement_rate: max_utf8,
         probes,
     })
 }
@@ -179,5 +199,10 @@ mod tests {
         let (utf8_rate, rep_frac) = measure_text_quality(bad);
         assert!(utf8_rate > 0.0);
         assert!(rep_frac > 0.15);
+
+        assert_eq!(DEFAULT_PROBES.len(), 15);
+        for cat in ["fact", "math", "reasoning"] {
+            assert_eq!(DEFAULT_PROBES.iter().filter(|&&(c, _)| c == cat).count(), 5);
+        }
     }
 }

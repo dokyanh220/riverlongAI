@@ -28,15 +28,15 @@ fn build_rope_cache(
     (cos, sin)
 }
 
-/// Apply Rotary Positional Embedding to q or k of shape [B, H, S, D_k].
-fn apply_rope(x: Tensor<4>, cos: Tensor<2>, sin: Tensor<2>) -> Tensor<4> {
+/// Apply Rotary Positional Embedding to q or k of shape [B, H, S, D_k] starting at `offset`.
+fn apply_rope(x: Tensor<4>, cos: Tensor<2>, sin: Tensor<2>, offset: usize) -> Tensor<4> {
     let [b, h, s, dk] = x.dims();
     let half = dk / 2;
     let x1 = x.clone().slice([0..b, 0..h, 0..s, 0..half]);
     let x2 = x.slice([0..b, 0..h, 0..s, half..dk]);
 
-    let c = cos.slice([0..s, 0..half]).reshape([1, 1, s, half]);
-    let sn = sin.slice([0..s, 0..half]).reshape([1, 1, s, half]);
+    let c = cos.slice([offset..offset + s, 0..half]).reshape([1, 1, s, half]);
+    let sn = sin.slice([offset..offset + s, 0..half]).reshape([1, 1, s, half]);
 
     let r1 = x1.clone() * c.clone() - x2.clone() * sn.clone();
     let r2 = x1 * sn + x2 * c;
@@ -118,13 +118,50 @@ impl CausalSelfAttention {
             .reshape([b, s, h, dk])
             .swap_dims(1, 2);
 
-        let q = apply_rope(q, cos.clone(), sin.clone());
-        let k = apply_rope(k, cos, sin);
+        let q = apply_rope(q, cos.clone(), sin.clone(), 0);
+        let k = apply_rope(k, cos, sin, 0);
 
         let scale = (dk as f32).sqrt().recip();
         let scores = q.matmul(k.transpose()) * scale + causal_mask;
         let probs = softmax(scores, 3);
         let out = probs.matmul(v).swap_dims(1, 2).reshape([b, s, d]);
+        self.o_proj.forward(out)
+    }
+
+    /// Inference-only attention with KV-cache (prefill when cache is None, decode when s == 1).
+    #[allow(dead_code)]
+    pub fn forward_cached(
+        &self,
+        x: Tensor<3>,
+        cos: Tensor<2>,
+        sin: Tensor<2>,
+        cache: &mut Option<(Tensor<4>, Tensor<4>)>,
+    ) -> Tensor<3> {
+        let [b, s, d] = x.dims();
+        let h = self.n_heads;
+        let dk = self.head_dim;
+        let past_len = cache.as_ref().map_or(0, |(kc, _)| kc.dims()[2]);
+
+        let q = self.q_proj.forward(x.clone()).reshape([b, s, h, dk]).swap_dims(1, 2);
+        let k = self.k_proj.forward(x.clone()).reshape([b, s, h, dk]).swap_dims(1, 2);
+        let v = self.v_proj.forward(x).reshape([b, s, h, dk]).swap_dims(1, 2);
+
+        let q = apply_rope(q, cos.clone(), sin.clone(), past_len);
+        let k = apply_rope(k, cos, sin, past_len);
+
+        let (k, v) = match cache.take() {
+            Some((kp, vp)) => (Tensor::cat(vec![kp, k], 2), Tensor::cat(vec![vp, v], 2)),
+            None => (k, v),
+        };
+        *cache = Some((k.clone(), v.clone()));
+
+        let scale = (dk as f32).sqrt().recip();
+        let mut scores = q.matmul(k.transpose()) * scale;
+        if s > 1 {
+            let dev = scores.device();
+            scores = scores + build_causal_mask(s, &dev);
+        }
+        let out = softmax(scores, 3).matmul(v).swap_dims(1, 2).reshape([b, s, d]);
         self.o_proj.forward(out)
     }
 }
@@ -201,6 +238,18 @@ impl TransformerBlock {
         let h = x.clone() + self.attn.forward(self.norm1.forward(x), cos, sin, causal_mask);
         h.clone() + self.ffn.forward(self.norm2.forward(h))
     }
+
+    #[allow(dead_code)]
+    pub fn forward_cached(
+        &self,
+        x: Tensor<3>,
+        cos: Tensor<2>,
+        sin: Tensor<2>,
+        cache: &mut Option<(Tensor<4>, Tensor<4>)>,
+    ) -> Tensor<3> {
+        let h = x.clone() + self.attn.forward_cached(self.norm1.forward(x), cos, sin, cache);
+        h.clone() + self.ffn.forward(self.norm2.forward(h))
+    }
 }
 
 #[derive(Module, Debug)]
@@ -269,6 +318,37 @@ impl RiverLongModel {
         let h = self.final_norm.forward(h);
 
         // Weight Tying: reuse token embedding matrix [V, d] transposed -> [d, V]
+        let [_, _, d] = h.dims();
+        let w_lm = self.tok_emb.weight.val().transpose();
+        h.reshape([b * s, d])
+            .matmul(w_lm)
+            .reshape([b, s, self.vocab_size])
+    }
+
+    /// Inference forward pass using per-layer KV-caches; returns logits [B, S, V].
+    #[allow(dead_code)]
+    pub fn forward_cached(
+        &self,
+        input_ids: Tensor<2, Int>,
+        caches: &mut Vec<Option<(Tensor<4>, Tensor<4>)>>,
+    ) -> Tensor<3> {
+        let [b, s] = input_ids.dims();
+        if caches.is_empty() {
+            caches.resize_with(self.blocks.len(), || None);
+        }
+        let past_len = caches[0].as_ref().map_or(0, |(kc, _)| kc.dims()[2]);
+        assert!(
+            past_len + s <= self.max_seq_len,
+            "total_len {} exceeds max_seq_len {}",
+            past_len + s,
+            self.max_seq_len
+        );
+
+        let mut h = self.tok_emb.forward(input_ids);
+        for (block, cache) in self.blocks.iter().zip(caches.iter_mut()) {
+            h = block.forward_cached(h, self.rope_cos.clone(), self.rope_sin.clone(), cache);
+        }
+        let h = self.final_norm.forward(h);
         let [_, _, d] = h.dims();
         let w_lm = self.tok_emb.weight.val().transpose();
         h.reshape([b * s, d])

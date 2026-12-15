@@ -7,6 +7,8 @@ use tokenizers::models::bpe::{BpeTrainerBuilder, BPE};
 use tokenizers::models::TrainerWrapper;
 use tokenizers::normalizers::unicode::NFC;
 use tokenizers::pre_tokenizers::byte_level::ByteLevel;
+use tokenizers::pre_tokenizers::digits::Digits;
+use tokenizers::pre_tokenizers::sequence::Sequence;
 use tokenizers::{AddedToken, Tokenizer};
 use unicode_normalization::UnicodeNormalization;
 
@@ -90,7 +92,10 @@ pub fn train_vn_bpe(
     let model = BPE::builder().unk_token("<unk>".to_string()).build()?;
     let mut tok = Tokenizer::new(model);
     tok.with_normalizer(Some(NFC))?;
-    tok.with_pre_tokenizer(Some(ByteLevel::new(false, true, true)));
+    tok.with_pre_tokenizer(Some(Sequence::new(vec![
+        Digits::new(true).into(),
+        ByteLevel::new(false, true, true).into(),
+    ])));
     tok.with_decoder(Some(ByteLevelDecoder::new(false, true, true)));
 
     let mut trainer = TrainerWrapper::from(
@@ -194,7 +199,7 @@ mod tests {
     fn test_train_vn_bpe_and_kieu_audit() {
         let mut docs = vec![KIEU_BENCHMARK.to_string(); 8];
         docs.push(
-            "Ngôn ngữ lập trình Rust giúp xây dựng hệ thống huấn luyện mô hình ngôn ngữ tiếng Việt an toàn bộ nhớ."
+            "Ngôn ngữ lập trình Rust giúp xây dựng hệ thống huấn luyện mô hình ngôn ngữ tiếng Việt an toàn bộ nhớ. Năm 2026 có 365 ngày, phép tính 1234 + 5678 = 6912."
                 .to_string(),
         );
         let tok_path = std::env::temp_dir().join(format!(
@@ -207,6 +212,14 @@ mod tests {
         assert_eq!(tok.token_to_id("<unk>"), Some(UNK_ID));
         assert_eq!(tok.token_to_id("<bos>"), Some(BOS_ID));
         assert_eq!(tok.token_to_id("<eos>"), Some(EOS_ID));
+
+        let num_enc = tok.encode("2026", false).expect("encode digits");
+        assert_eq!(num_enc.len(), 4, "digits must split individually");
+        let rt_enc = tok.encode("Năm 2026 có 365 ngày", false).expect("encode sentence");
+        assert_eq!(
+            tok.decode(rt_enc.get_ids(), false).expect("decode sentence"),
+            "Năm 2026 có 365 ngày"
+        );
 
         let audit = audit_tokenizer(&tok, &docs).expect("audit tokenizer");
         assert!(audit.roundtrip_exact);

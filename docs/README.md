@@ -44,6 +44,7 @@ docs/
 | Tài liệu | Nội dung |
 | :--- | :--- |
 | [EVALUATION_PLAN.md](./evaluation/EVALUATION_PLAN.md) | 7 chỉ số theo dõi và 7 bài kiểm thử định lượng & ngôn ngữ tiếng Việt. |
+| [EVAL_10M.md](./evaluation/EVAL_10M.md) | **Báo cáo & Model Card M4 (`10M`):** `val_loss = 3.5562`, `BPB = 1.1444`, CPU `~270 tok/s`, phân tích giới hạn và chuẩn bị cho M5. |
 | [METRICS_GLOSSARY.md](./evaluation/METRICS_GLOSSARY.md) | **Từ điển giải thích dễ hiểu:** `train_loss`, `val_loss`, `PPL`, `BPB`, `BPC`, `grad_norm`, `MFU`, `bytes_per_token`, thuật ngữ kiến trúc/benchmark (`Chinchilla`, `ALiBi`, `ViTruthfulQA`...) và bảng chẩn đoán nhanh. |
 
 ---

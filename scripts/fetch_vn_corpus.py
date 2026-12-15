@@ -67,11 +67,19 @@ KW_LIT = re.compile(
     r"thi pháp|nghệ thuật ngôn từ|tuyển tập)\b",
     re.I,
 )
+KW_REASONING = re.compile(
+    r"\b(vì sao|nguyên nhân|bước 1|lời giải|chứng minh|suy ra|do đó|kết quả là|cách tính|giải thích)\b",
+    re.I,
+)
 
-# Reject obvious spam/SEO/AI boilerplate early so quota is spent on clean human prose.
+# Reject obvious spam/SEO/AI boilerplate and short music-discography Wiki stubs early.
 EARLY_REJECT_RE = re.compile(
     r"(?:nhà cái|cá cược|lô đề|nổ hũ|tiên hiệp|trọng sinh|nguyên anh|"
     r"trong bối cảnh hiện đại|bức tranh toàn cảnh|qua đó chúng ta có thể thấy)",
+    re.I,
+)
+WIKI_TRIVIA_RE = re.compile(
+    r"(?:\bđĩa đơn\b|\balbum phòng thu\b|\bbài hát của ca sĩ\b|\bbài hát do\b|tiếng Anh:\s*[\"'])",
     re.I,
 )
 
@@ -80,7 +88,12 @@ def looks_usable(text: str, min_chars: int = 250) -> bool:
     t = text.strip()
     if len(t) < min_chars or "\ufffd" in t:
         return False
-    return not EARLY_REJECT_RE.search(t[:1500])
+    head = t[:1500]
+    if EARLY_REJECT_RE.search(head):
+        return False
+    if len(t) < 900 and WIKI_TRIVIA_RE.search(head):
+        return False
+    return True
 
 
 CLASSIFY_RULES: list[tuple[str, re.Pattern[str]]] = [
@@ -101,7 +114,12 @@ def classify_wiki_or_web(text: str, url: str = "") -> str:
         return "07_phap_luat"
     if ".edu.vn" in u:
         return "04_giao_duc"
-    return next((g for g, rx in CLASSIFY_RULES if rx.search(head)), "01_tong_quat")
+    matched = next((g for g, rx in CLASSIFY_RULES if rx.search(head)), None)
+    if matched is not None:
+        return matched
+    if KW_REASONING.search(head):
+        return "04_giao_duc"
+    return "01_tong_quat"
 
 
 class GroupWriter:
@@ -109,6 +127,7 @@ class GroupWriter:
         self.out_dir = out_dir
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.targets = {k: mb * 1024 * 1024 for k, mb in targets_mb.items()}
+        self.total_target = sum(self.targets.values())
         self.bytes_written: dict[str, int] = {}
         self.docs_written: dict[str, int] = {}
         self.sources: dict[str, dict[str, int]] = {k: {} for k in targets_mb}
@@ -126,6 +145,8 @@ class GroupWriter:
             self.bytes_written[g] = existing_bytes
             self.docs_written[g] = existing_docs
             self.files[g] = p.open(mode, encoding="utf-8")
+        self.total_written = sum(self.bytes_written.values())
+        self.last_log_bytes = self.total_written
 
     def need_more(self, group: str) -> bool:
         return group in self.targets and self.bytes_written[group] < self.targets[group]
@@ -138,9 +159,18 @@ class GroupWriter:
             return False
         line = json.dumps({"text": text.strip()}, ensure_ascii=False) + "\n"
         self.files[group].write(line)
-        self.bytes_written[group] += len(line.encode("utf-8"))
+        nbytes = len(line.encode("utf-8"))
+        self.bytes_written[group] += nbytes
+        self.total_written += nbytes
         self.docs_written[group] += 1
         self.sources[group][source_tag] = self.sources[group].get(source_tag, 0) + 1
+        if self.total_written - self.last_log_bytes >= 50 * 1024 * 1024:
+            self.last_log_bytes = self.total_written
+            summary = " ".join(f"{k[:2]}:{v/(1024**2):.0f}M" for k, v in self.bytes_written.items())
+            print(
+                f"[progress] {self.total_written/(1024**2):.1f}/{self.total_target/(1024**2):.0f} MB | {summary}",
+                flush=True,
+            )
         return True
 
     def close(self) -> None:
@@ -205,7 +235,12 @@ def stream_hf_text(
 def main() -> None:
     ap = argparse.ArgumentParser(description="Fetch 9-group human-authored VN corpus (streaming)")
     ap.add_argument("--out-dir", type=Path, default=Path("data_raw"))
-    ap.add_argument("--scale", type=float, default=1.0, help="Scale 3GB quotas (e.g. 0.01 for ~30MB smoke test)")
+    ap.add_argument(
+        "--scale",
+        type=float,
+        default=1.0,
+        help="Scale 3GB quotas (1.0 ~= 3.0 GB for M4, 1.67 ~= 5.0 GB for M5, 0.01 ~= 30MB smoke)",
+    )
     ap.add_argument("--groups", nargs="*", default=list(GROUP_MB.keys()), help="Subset of groups to fetch")
     ap.add_argument("--append", action="store_true", help="Resume/append to existing jsonl files")
     ap.add_argument("--max-scan-web", type=int, default=2_500_000, help="Cap streamed rows per web dataset")
